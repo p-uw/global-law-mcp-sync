@@ -1,0 +1,1 @@
+# global-law-mcp-sync
