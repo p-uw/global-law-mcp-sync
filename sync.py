@@ -7,7 +7,7 @@ import subprocess
 REPO_DIR = "./global-law"
 SQL_FILE = "batch_insert.sql"
 MAX_ROWS_PER_RUN = 40000  # D1無料枠(10万行書き込み/日)に収める安全上限
-BATCH_SIZE = 2000
+BATCH_SIZE = 100
 
 def escape_sql(val):
     if val is None:
