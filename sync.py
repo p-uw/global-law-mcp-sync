@@ -1,8 +1,8 @@
 import os
 import json
-import glob
 import sqlite3
 import subprocess
+import urllib.request
 
 REPO_DIR = "./global-law"
 SQL_FILE = "batch_insert.sql"
@@ -15,85 +15,70 @@ def escape_sql(val):
     return "'" + str(val).replace("'", "''") + "'"
 
 def extract_records():
-    # 1. リポジトリ内の全ファイル構造をログに出力（確認用）
-    all_files = []
+    # 1. manifest.json と各ディレクトリの jurisdiction.json をすべて正しくパースする
     for root, dirs, files in os.walk(REPO_DIR):
         if ".git" in root:
             continue
-        for f in files:
-            all_files.append(os.path.join(root, f))
-    print(f"Total files found in global-law: {len(all_files)}")
-    for sample in all_files[:30]:
-        print("  Sample file:", sample)
-
-    # 2. SQLiteデータベースファイル(.db / .sqlite)が含まれている場合
-    for fp in all_files:
-        if fp.endswith((".db", ".sqlite", ".sqlite3")):
-            print("Reading SQLite index:", fp)
-            conn = sqlite3.connect(fp)
-            cur = conn.cursor()
-            cur.execute("SELECT name FROM sqlite_master WHERE type='table';")
-            tables = [r[0] for r in cur.fetchall()]
-            print("  Tables:", tables)
-            for t in tables:
-                cur.execute(f"PRAGMA table_info({t});")
-                cols = [c[1] for c in cur.fetchall()]
-                print(f"  Columns in {t}:", cols)
-                if any(k in cols for k in ["title", "name", "law_title"]) and any(k in cols for k in ["path", "file_path", "file"]):
-                    cur.execute(f"SELECT * FROM {t}")
-                    for row in cur.fetchall():
-                        rec = dict(zip(cols, row))
-                        country = str(rec.get("country") or rec.get("jurisdiction") or rec.get("country_code") or "unknown").lower()
-                        title = rec.get("title") or rec.get("name") or rec.get("law_title")
-                        path = rec.get("path") or rec.get("file_path") or rec.get("file")
-                        if title and path:
-                            yield {
-                                "country_code": country,
-                                "law_number": rec.get("number") or rec.get("citation") or rec.get("law_number"),
-                                "title": title,
-                                "category": rec.get("type") or rec.get("category"),
-                                "repo_name": f"{country}-law",
-                                "file_path": path,
-                                "effective_date": rec.get("date") or rec.get("effective_date")
-                            }
-            conn.close()
-
-    # 3. JSON / JSONL ファイルが含まれている場合（辞書型のみ安全に処理）
-    for fp in all_files:
-        if fp.endswith((".json", ".jsonl")):
+        for fname in files:
+            if fname not in ("jurisdiction.json", "manifest.json"):
+                continue
+            fp = os.path.join(root, fname)
             try:
                 with open(fp, "r", encoding="utf-8") as f:
-                    content = f.read().strip()
-                    if not content:
-                        continue
-                    items = []
-                    if content.startswith("["):
-                        parsed = json.loads(content)
-                        if isinstance(parsed, list):
-                            items = parsed
-                    else:
-                        for line in content.splitlines():
-                            line = line.strip()
-                            if line.startswith("{"):
-                                items.append(json.loads(line))
-                    for item in items:
-                        if not isinstance(item, dict):
-                            continue
-                        country = str(item.get("country") or item.get("jurisdiction") or "unknown").lower()
-                        title = item.get("title") or item.get("name")
-                        path = item.get("path") or item.get("file_path")
-                        if title and path:
-                            yield {
-                                "country_code": country,
-                                "law_number": item.get("number") or item.get("citation"),
-                                "title": title,
-                                "category": item.get("type") or item.get("category"),
-                                "repo_name": f"{country}-law",
-                                "file_path": path,
-                                "effective_date": item.get("date") or item.get("effective_date")
-                            }
-            except Exception as e:
-                print(f"Skip {fp}: {e}")
+                    data = json.load(f)
+            except Exception:
+                continue
+
+            # パスから国・法域名を推定 (例: ./global-law/japan/national -> japan)
+            rel_parts = os.path.relpath(root, REPO_DIR).split(os.sep)
+            country_slug = rel_parts[0] if rel_parts[0] != "." else "global"
+
+            # manifest.json の場合（複数エントリを含む）
+            entries = []
+            if isinstance(data, list):
+                entries = data
+            elif isinstance(data, dict):
+                if "repositories" in data and isinstance(data["repositories"], list):
+                    entries = data["repositories"]
+                elif "jurisdictions" in data and isinstance(data["jurisdictions"], list):
+                    entries = data["jurisdictions"]
+                else:
+                    entries = [data]
+
+            for item in entries:
+                if not isinstance(item, dict):
+                    continue
+                country_code = str(
+                    item.get("country_code")
+                    or item.get("code")
+                    or item.get("iso2")
+                    or country_slug
+                ).lower()
+                title = (
+                    item.get("name")
+                    or item.get("title")
+                    or item.get("label")
+                    or "/".join(rel_parts)
+                )
+                repo = (
+                    item.get("repo")
+                    or item.get("repository")
+                    or item.get("github_repo")
+                    or f"lexifina/{country_slug}-law"
+                )
+                # repo名からオーナー部分を正規化
+                repo_name = repo.split("/")[-1] if "/" in str(repo) else str(repo)
+                file_path = item.get("path") or "/".join(rel_parts)
+
+                yield {
+                    "country_code": country_code,
+                    "law_number": item.get("id") or item.get("jurisdiction_id"),
+                    "title": title,
+                    "category": item.get("level") or item.get("type") or "jurisdiction",
+                    "repo_name": repo_name,
+                    "file_path": file_path,
+                    "effective_date": item.get("updated_at") or item.get("last_updated")
+                }
 
 def main():
     count = 0
@@ -137,8 +122,6 @@ def main():
             ["npx", "wrangler", "d1", "execute", "global-law-index", "--remote", f"--file={SQL_FILE}"],
             check=True
         )
-    else:
-        print("No matching index records found. Check sample files printed above.")
 
 if __name__ == "__main__":
     main()
