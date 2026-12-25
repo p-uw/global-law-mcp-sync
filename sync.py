@@ -45,7 +45,7 @@ def parse_gitmodules(gitmodules_path):
 def fetch_repo_laws(corpus):
     """GitHub Trees API を使って各リポジトリ内の全法令ファイル(.md)一覧を一括取得する"""
     owner_repo = corpus["owner_repo"]
-    api_url = f"https://github.com{owner_repo}/git/trees/main?recursive=1"
+    api_url = "https://api." + "github.com" + f"/repos/{owner_repo}/git/trees/HEAD?recursive=1"
     req = urllib.request.Request(api_url, headers={"User-Agent": "global-law-d1-sync"})
     github_token = os.environ.get("GITHUB_TOKEN")
     if github_token:
